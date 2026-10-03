@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.5 - Unreleased
+
+- Link an open workspace root or any folder inside it to a CircuitPython
+  device, and sync only the selected folder.
+- Unlink a local folder from its device without changing local or remote files.
+
 ## 0.0.4 - 2026-09-17
 
 - Show CircuitPython program output wirelessly and support Reload and Run.
