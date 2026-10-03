@@ -168,9 +168,10 @@ If browsing works but writes report a read-only filesystem, eject the
 3. Select an empty local directory.
 4. Open the downloaded folder when prompted.
 
-The extension links that exact workspace root to the source device. The linked
-project and device appear in the VS Code status bar. Existing local projects
-can be associated using **CircuitPython Remote: Link Workspace to Device**.
+The extension links that exact local folder to the source device. The linked
+folder and device appear in the VS Code status bar. Existing local folders can
+be associated using **CircuitPython Remote: Link Folder to Device**. The
+selected folder can be the workspace root or any folder inside it.
 
 ### Sync local changes to the device
 

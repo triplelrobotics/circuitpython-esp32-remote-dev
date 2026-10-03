@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { homedir, networkInterfaces } from "os";
-import { basename } from "path";
+import { basename, isAbsolute, relative } from "path";
 import { request as httpRequest } from "http";
 import { randomBytes } from "crypto";
 import { Duplex } from "stream";
@@ -105,6 +105,11 @@ interface ProjectSyncQuickPickItem extends vscode.QuickPickItem {
 
 interface WorkspaceDeviceBindings {
   [folderUri: string]: CircuitPythonDevice;
+}
+
+interface LocalFolder {
+  uri: vscode.Uri;
+  name: string;
 }
 
 function isLocalProjectMetadata(path: string, name: string, directory: boolean): boolean {
@@ -975,15 +980,64 @@ export function activate(context: vscode.ExtensionContext): void {
     return selected?.folder;
   };
 
+  const folderContainsUri = (folderUri: vscode.Uri, candidateUri: vscode.Uri): boolean => {
+    if (folderUri.scheme !== "file" || candidateUri.scheme !== "file") return false;
+    const pathFromFolder = relative(folderUri.fsPath, candidateUri.fsPath);
+    return pathFromFolder === ""
+      || (!pathFromFolder.startsWith("..") && !isAbsolute(pathFromFolder));
+  };
+
+  const localFolder = (uri: vscode.Uri): LocalFolder | undefined => {
+    if (uri.scheme !== "file") return undefined;
+    const workspaceFolder = vscode.workspace.getWorkspaceFolder(uri);
+    if (!workspaceFolder || !folderContainsUri(workspaceFolder.uri, uri)) return undefined;
+    return {
+      uri,
+      name: basename(uri.fsPath) || workspaceFolder.name,
+    };
+  };
+
+  const selectLocalFolder = async (): Promise<LocalFolder | undefined> => {
+    const folders = vscode.workspace.workspaceFolders?.filter(
+      (folder) => folder.uri.scheme === "file",
+    ) ?? [];
+    if (folders.length === 0) {
+      void vscode.window.showInformationMessage("Open a local workspace folder first.");
+      return undefined;
+    }
+
+    const activeUri = vscode.window.activeTextEditor?.document.uri;
+    const activeFolder = activeUri ? vscode.workspace.getWorkspaceFolder(activeUri) : undefined;
+    const defaultFolder = activeFolder?.uri.scheme === "file" ? activeFolder : folders[0];
+    const selected = await vscode.window.showOpenDialog({
+      title: "Select a Folder to Link",
+      openLabel: "Select Folder",
+      defaultUri: defaultFolder.uri,
+      canSelectFiles: false,
+      canSelectFolders: true,
+      canSelectMany: false,
+    });
+    const selectedUri = selected?.[0];
+    if (!selectedUri) return undefined;
+
+    const folder = localFolder(selectedUri);
+    if (!folder) {
+      void vscode.window.showErrorMessage(
+        "Select an open workspace root or a folder inside it.",
+      );
+      return undefined;
+    }
+    return folder;
+  };
+
   const workspaceBindings = (): WorkspaceDeviceBindings =>
     context.globalState.get<WorkspaceDeviceBindings>(workspaceBindingsKey, {});
 
-  const openLinkedFolders = (): { folder: vscode.WorkspaceFolder; device: CircuitPythonDevice }[] => {
+  const openLinkedFolders = (): { folder: LocalFolder; device: CircuitPythonDevice }[] => {
     const bindings = workspaceBindings();
-    return (vscode.workspace.workspaceFolders ?? []).flatMap((folder) => {
-      if (folder.uri.scheme !== "file") return [];
-      const device = bindings[folder.uri.toString()];
-      return device ? [{ folder, device }] : [];
+    return Object.entries(bindings).flatMap(([uriValue, device]) => {
+      const folder = localFolder(vscode.Uri.parse(uriValue));
+      return folder ? [{ folder, device }] : [];
     });
   };
 
@@ -992,11 +1046,12 @@ export function activate(context: vscode.ExtensionContext): void {
     return activeUri ? vscode.workspace.getWorkspaceFolder(activeUri) : undefined;
   };
 
-  const activeLinkedFolder = (): { folder: vscode.WorkspaceFolder; device: CircuitPythonDevice } | undefined => {
-    const activeFolder = activeWorkspaceFolder();
-    if (!activeFolder) return undefined;
-    const device = workspaceBindings()[activeFolder.uri.toString()];
-    return device ? { folder: activeFolder, device } : undefined;
+  const activeLinkedFolder = (): { folder: LocalFolder; device: CircuitPythonDevice } | undefined => {
+    const activeUri = vscode.window.activeTextEditor?.document.uri;
+    if (!activeUri || activeUri.scheme !== "file") return undefined;
+    return openLinkedFolders()
+      .filter(({ folder }) => folderContainsUri(folder.uri, activeUri))
+      .sort((left, right) => right.folder.uri.fsPath.length - left.folder.uri.fsPath.length)[0];
   };
 
   const updateWorkspaceLinkStatus = (): void => {
@@ -1015,15 +1070,15 @@ export function activate(context: vscode.ExtensionContext): void {
 
     const linked = active ?? (linkedFolders.length === 1 ? linkedFolders[0] : undefined);
     if (!linked) {
-      workspaceLinkStatus.text = `$(link) ${linkedFolders.length} linked projects`;
-      workspaceLinkStatus.tooltip = "Click to choose a linked CircuitPython project";
+      workspaceLinkStatus.text = `$(link) ${linkedFolders.length} linked folders`;
+      workspaceLinkStatus.tooltip = "Click to choose a linked CircuitPython folder";
       workspaceLinkStatus.show();
       return;
     }
 
     workspaceLinkStatus.text = `$(link) ${linked.folder.name} → ${linked.device.name}`;
     workspaceLinkStatus.tooltip = [
-      `Local project: ${linked.folder.uri.fsPath}`,
+      `Local folder: ${linked.folder.uri.fsPath}`,
       `Linked device: ${linked.device.name}`,
       `Address: ${linked.device.ip}:${linked.device.port}`,
       `Hostname: ${linked.device.hostname}`,
@@ -1084,10 +1139,9 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const linkWorkspaceToDevice = async (
-    requestedFolder?: vscode.WorkspaceFolder,
+    requestedFolder?: LocalFolder,
   ): Promise<void> => {
-    const folder = requestedFolder
-      ?? await localWorkspaceFolder("Select the local project to link");
+    const folder = requestedFolder ?? await selectLocalFolder();
     if (!folder) return;
 
     const selection = await discovery.pickDevice();
@@ -1101,7 +1155,7 @@ export function activate(context: vscode.ExtensionContext): void {
       await saveWorkspaceBinding(folder.uri, device);
       discovery.addManualDevice(device);
       output.appendLine(
-        `Linked local workspace ${folder.uri.fsPath} to ${device.name} at ${device.ip}:${device.port}`,
+        `Linked local folder ${folder.uri.fsPath} to ${device.name} at ${device.ip}:${device.port}`,
       );
       void vscode.window.showInformationMessage(
         `Linked ${folder.name} to ${device.name} at ${device.ip}:${device.port}.`,
@@ -1269,18 +1323,37 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const syncLocalProject = async (
-    requestedFolder?: vscode.WorkspaceFolder,
+    requestedFolder?: LocalFolder,
   ): Promise<void> => {
-    const localFolder = requestedFolder
-      ?? await localWorkspaceFolder("Select the local project to sync");
-    if (!localFolder) return;
-    const device = boundDevice(localFolder.uri) ?? tree.device;
+    let folder = requestedFolder ?? activeLinkedFolder()?.folder;
+    if (!folder) {
+      const linkedFolders = openLinkedFolders();
+      if (linkedFolders.length === 1) {
+        folder = linkedFolders[0].folder;
+      } else if (linkedFolders.length > 1) {
+        const selected = await vscode.window.showQuickPick(
+          linkedFolders.map((candidate) => ({
+            label: candidate.folder.name,
+            description: candidate.device.name,
+            detail: candidate.folder.uri.fsPath,
+            folder: candidate.folder,
+          })),
+          { placeHolder: "Select the local folder to sync" },
+        );
+        folder = selected?.folder;
+      } else {
+        const workspaceFolder = await localWorkspaceFolder("Select the local folder to sync");
+        if (workspaceFolder) folder = localFolder(workspaceFolder.uri);
+      }
+    }
+    if (!folder) return;
+    const device = boundDevice(folder.uri) ?? tree.device;
     if (!device) {
       const link = await vscode.window.showInformationMessage(
-        "This workspace is not linked to a CircuitPython device.",
-        "Link Workspace",
+        "This folder is not linked to a CircuitPython device.",
+        "Link Folder",
       );
-      if (link === "Link Workspace") {
+      if (link === "Link Folder") {
         await vscode.commands.executeCommand("circuitpythonRemote.linkWorkspaceToDevice");
       }
       return;
@@ -1293,7 +1366,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const candidates: ProjectSyncCandidate[] = [];
       await vscode.window.withProgress({
         location: vscode.ProgressLocation.Notification,
-        title: `Comparing ${localFolder.name} with ${device.name}`,
+        title: `Comparing ${folder.name} with ${device.name}`,
         cancellable: true,
       }, async (progress, token) => {
         const scanRemote = async (remotePath: string): Promise<void> => {
@@ -1374,7 +1447,7 @@ export function activate(context: vscode.ExtensionContext): void {
         };
 
         await scanRemote("/");
-        await scanLocal(localFolder.uri, "/");
+        await scanLocal(folder.uri, "/");
 
         for (const [path, entry] of remoteFiles) {
           if (localFiles.has(path)) continue;
@@ -1425,7 +1498,7 @@ export function activate(context: vscode.ExtensionContext): void {
           canPickMany: true,
           ignoreFocusOut: true,
           placeHolder: "Select files to create, update, or delete on the device",
-          title: `Sync ${localFolder.name} to ${device.name} · ${detectedDeletionCount} deletion${detectedDeletionCount === 1 ? "" : "s"} found`,
+          title: `Sync ${folder.name} to ${device.name} · ${detectedDeletionCount} deletion${detectedDeletionCount === 1 ? "" : "s"} found`,
         },
       );
       if (!selectedItems || selectedItems.length === 0) return;
@@ -1544,7 +1617,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
       await vscode.window.withProgress({
         location: vscode.ProgressLocation.Notification,
-        title: `Syncing ${localFolder.name} to ${device.name}`,
+        title: `Syncing ${folder.name} to ${device.name}`,
         cancellable: false,
       }, async (progress) => {
         for (const directory of orderedDirectories) {
@@ -1611,7 +1684,7 @@ export function activate(context: vscode.ExtensionContext): void {
           detail: `${candidate.folder.uri.fsPath} → ${candidate.device.ip}:${candidate.device.port}`,
           linked: candidate,
         })),
-        { placeHolder: "Select a linked CircuitPython project" },
+        { placeHolder: "Select a linked CircuitPython folder" },
       );
       if (!selected) return;
       linked = selected.linked;
@@ -1624,7 +1697,7 @@ export function activate(context: vscode.ExtensionContext): void {
         action: "sync" as const,
       },
       {
-        label: "$(link) Link Workspace to Another Device",
+        label: "$(link) Link Folder to Another Device",
         description: linked.folder.name,
         action: "link" as const,
       },
