@@ -80,6 +80,10 @@
         "title": "CircuitPython Remote: Link Folder to Device"
       },
       {
+        "command": "circuitpythonRemote.unlinkFolderFromDevice",
+        "title": "CircuitPython Remote: Unlink Folder from Device"
+      },
+      {
         "command": "circuitpythonRemote.newFile",
         "title": "CircuitPython Remote: New File",
         "icon": "$(new-file)"

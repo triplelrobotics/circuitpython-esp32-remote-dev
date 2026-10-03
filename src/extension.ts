@@ -1099,6 +1099,13 @@ export function activate(context: vscode.ExtensionContext): void {
     updateWorkspaceLinkStatus();
   };
 
+  const removeWorkspaceBinding = async (folderUri: vscode.Uri): Promise<void> => {
+    const bindings = { ...workspaceBindings() };
+    delete bindings[folderUri.toString()];
+    await context.globalState.update(workspaceBindingsKey, bindings);
+    updateWorkspaceLinkStatus();
+  };
+
   const boundDevice = (folderUri: vscode.Uri): CircuitPythonDevice | undefined => {
     const saved = workspaceBindings()[folderUri.toString()];
     if (!saved) return undefined;
@@ -1167,6 +1174,44 @@ export function activate(context: vscode.ExtensionContext): void {
       const message = error instanceof Error ? error.message : String(error);
       void vscode.window.showErrorMessage(`CircuitPython Remote: Unable to link workspace. ${message}`);
     }
+  };
+
+  const unlinkFolderFromDevice = async (
+    requestedFolder?: LocalFolder,
+  ): Promise<void> => {
+    const linkedFolders = openLinkedFolders();
+    if (linkedFolders.length === 0) {
+      void vscode.window.showInformationMessage("No folder in the current workspace is linked to a device.");
+      return;
+    }
+
+    let linked = requestedFolder
+      ? linkedFolders.find(({ folder }) => folder.uri.toString() === requestedFolder.uri.toString())
+      : activeLinkedFolder();
+    if (!linked && linkedFolders.length === 1) {
+      linked = linkedFolders[0];
+    }
+    if (!linked) {
+      const selected = await vscode.window.showQuickPick(
+        linkedFolders.map((candidate) => ({
+          label: candidate.folder.name,
+          description: candidate.device.name,
+          detail: candidate.folder.uri.fsPath,
+          linked: candidate,
+        })),
+        { placeHolder: "Select the folder to unlink" },
+      );
+      linked = selected?.linked;
+    }
+    if (!linked) return;
+
+    await removeWorkspaceBinding(linked.folder.uri);
+    output.appendLine(
+      `Unlinked local folder ${linked.folder.uri.fsPath} from ${linked.device.name}`,
+    );
+    void vscode.window.showInformationMessage(
+      `Unlinked ${linked.folder.name} from ${linked.device.name}.`,
+    );
   };
 
   const selectDevice = async (): Promise<void> => {
@@ -1701,6 +1746,11 @@ export function activate(context: vscode.ExtensionContext): void {
         description: linked.folder.name,
         action: "link" as const,
       },
+      {
+        label: "$(debug-disconnect) Unlink Folder from Device",
+        description: linked.folder.name,
+        action: "unlink" as const,
+      },
     ], {
       placeHolder: `${linked.folder.name} is linked to ${linked.device.name}`,
     });
@@ -1708,6 +1758,8 @@ export function activate(context: vscode.ExtensionContext): void {
       await syncLocalProject(linked.folder);
     } else if (action?.action === "link") {
       await linkWorkspaceToDevice(linked.folder);
+    } else if (action?.action === "unlink") {
+      await unlinkFolderFromDevice(linked.folder);
     }
   };
 
@@ -2068,6 +2120,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("circuitpythonRemote.createLocalProject", createLocalProject),
     vscode.commands.registerCommand("circuitpythonRemote.syncLocalProject", syncLocalProject),
     vscode.commands.registerCommand("circuitpythonRemote.linkWorkspaceToDevice", linkWorkspaceToDevice),
+    vscode.commands.registerCommand("circuitpythonRemote.unlinkFolderFromDevice", unlinkFolderFromDevice),
     vscode.commands.registerCommand("circuitpythonRemote.showWorkspaceLinkActions", showWorkspaceLinkActions),
     vscode.commands.registerCommand("circuitpythonRemote.newFile", newFile),
     vscode.commands.registerCommand("circuitpythonRemote.newFolder", newFolder),

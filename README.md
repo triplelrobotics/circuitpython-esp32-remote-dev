@@ -171,7 +171,9 @@ If browsing works but writes report a read-only filesystem, eject the
 The extension links that exact local folder to the source device. The linked
 folder and device appear in the VS Code status bar. Existing local folders can
 be associated using **CircuitPython Remote: Link Folder to Device**. The
-selected folder can be the workspace root or any folder inside it.
+selected folder can be the workspace root or any folder inside it. Run
+**CircuitPython Remote: Unlink Folder from Device** to forget an association
+without changing local or remote files.
 
 ### Sync local changes to the device
 
