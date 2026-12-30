@@ -66,6 +66,11 @@
         "icon": "$(run-compact)"
       },
       {
+        "command": "circuitpythonRemote.openRepl",
+        "title": "CircuitPython Remote: Open Wireless REPL",
+        "icon": "$(terminal)"
+      },
+      {
         "command": "circuitpythonRemote.createLocalProject",
         "title": "CircuitPython Remote: Create Local Project from Device",
         "icon": "$(arrow-circle-down)"
@@ -173,9 +178,14 @@
           "group": "navigation@6"
         },
         {
-          "command": "circuitpythonRemote.createLocalProject",
+          "command": "circuitpythonRemote.openRepl",
           "when": "view == circuitpythonRemote.files && circuitpythonRemote.deviceSelected",
           "group": "navigation@7"
+        },
+        {
+          "command": "circuitpythonRemote.createLocalProject",
+          "when": "view == circuitpythonRemote.files && circuitpythonRemote.deviceSelected",
+          "group": "navigation@8"
         }
       ],
       "view/item/context": [

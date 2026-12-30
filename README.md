@@ -193,12 +193,33 @@ Changes made directly on the board after creating the local project are not
 merged back automatically and may be overwritten if selected during Sync.
 Review diffs and keep a backup for important projects.
 
+To exclude local files or directories from the comparison, create a
+`.circuitpythonignore` file in the linked project's root directory. For
+example:
+
+```gitignore
+.venv/
+build/
+*.pyc
+**/*.tmp
+```
+
+Blank lines and lines beginning with `#` are ignored. `*` matches characters
+within one path level and `**` can match multiple path levels. Ignored paths do
+not appear in the Sync list and are not uploaded or proposed for deletion. The
+`.circuitpythonignore` file itself is not uploaded to the device.
+
 ## Program output and Reload and Run
 
 Use **CircuitPython Remote: Show Output** to open the wireless program output
 channel. **Reload and Run** connects the same channel, interrupts the current
-program, and requests a soft reload. This output view is not an interactive
-REPL.
+program, and requests a soft reload. The Output channel is for viewing output;
+it is not an interactive REPL.
+
+For experimental interactive access, run **CircuitPython Remote: Open Wireless
+REPL**. After connecting, press **Control+C** in the terminal to interrupt the
+running program and enter the CircuitPython REPL. You can then enter commands
+and use **Control+D** to perform a soft reload.
 
 ## Feedback
 
@@ -220,7 +241,8 @@ Found a problem or have an idea?
   detection or merge remote changes back into the local workspace.
 - Sync does not delete remote directories or provide atomic recovery from an
   interrupted write operation.
-- The wireless output channel is not an interactive REPL.
+- The wireless REPL is experimental and does not yet provide full terminal
+  emulation or terminal resizing.
 - Serial access, firmware flashing, project templates, and AI features are
   outside the current scope.
 - Testing is currently limited to the hardware and software listed under

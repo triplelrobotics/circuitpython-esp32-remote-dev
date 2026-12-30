@@ -112,6 +112,94 @@ interface LocalFolder {
   name: string;
 }
 
+interface SyncIgnoreRule {
+  path: string;
+  directory: boolean;
+}
+
+async function readSyncIgnoreRules(folderUri: vscode.Uri): Promise<SyncIgnoreRule[]> {
+  // Implementation for reading sync ignore rules
+  const ignoreUri = vscode.Uri.joinPath(folderUri, ".circuitpythonignore");
+
+  let content: Uint8Array;
+  try {
+    content = await vscode.workspace.fs.readFile(ignoreUri);
+  } catch (error){
+    if (error instanceof vscode.FileSystemError && error.code === "FileNotFound") {
+      return [];
+    }
+    throw error;
+  }
+
+  return Buffer.from(content)
+    .toString("utf8")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("#"))
+    .map((line) => {
+      const directory = line.endsWith("/");
+      const path = line
+        .replace(/\\/g, "/")
+        .replace(/^\/+/, "")
+        .replace(/\/+$/, "");
+
+      return { path, directory };
+    }).filter((rule) => rule.path.length > 0);
+
+}
+
+function globToRegularExpression(pattern: string): string {
+  let result = "";
+
+  for (let index = 0; index < pattern.length; index += 1) {
+    const character = pattern[index];
+
+    if (character === "*" && pattern[index + 1] === "*") {
+      if (pattern[index + 2] === "/") {
+        result += "(?:.*/)?";
+        index += 2;
+      } else {
+        result += ".*";
+        index += 1;
+      }
+      continue;
+    }
+
+    if (character === "*") {
+      result += "[^/]*";
+      continue;
+    }
+
+    if ("\\^$+?.()|{}[]".includes(character)) {
+      result += `\\${character}`;
+    } else {
+      result += character;
+    }
+  }
+
+  return result;
+}
+
+function isSyncPathIgnored(
+  path: string,
+  directory: boolean,
+  rules: SyncIgnoreRule[],
+): boolean {
+  const normalizedPath = path
+    .replace(/^\/+/, "")
+    .replace(/\/+$/, "");
+
+  return rules.some((rule) => {
+    const pattern = globToRegularExpression(rule.path);
+
+    if (rule.directory) {
+      return new RegExp(`^${pattern}(?:/.*)?$`).test(normalizedPath);
+    }
+
+    return !directory && new RegExp(`^${pattern}$`).test(normalizedPath);
+  });
+}
+
 function isLocalProjectMetadata(path: string, name: string, directory: boolean): boolean {
   if (isSystemMetadataName(name)) return true;
   if (directory && (name === ".git" || name === ".vscode"
@@ -346,6 +434,7 @@ class WebWorkflowClient implements vscode.Disposable {
   private consoleBuffer = Buffer.alloc(0);
   private consoleDecoder = new StringDecoder("utf8");
   private consoleEscapeState: "normal" | "escape" | "csi" | "osc" | "oscEscape" = "normal";
+  private consoleTerminalWriter: ((text: string) => void) | undefined;
 
   constructor(
     private readonly secrets: vscode.SecretStorage,
@@ -405,8 +494,9 @@ class WebWorkflowClient implements vscode.Disposable {
     const response = await this.request(device, path, {
       headers: { Accept: "application/json" },
     });
+    const responseText = await response.text();
     let body: DirectoryResponse;
-    try { body = JSON.parse(await response.text()) as DirectoryResponse; }
+    try { body = JSON.parse(responseText) as DirectoryResponse; }
     catch { throw new WebWorkflowError("The device returned an invalid directory response."); }
     if (!Array.isArray(body.files)) throw new WebWorkflowError("The device response does not contain a file list.");
     return body.files;
@@ -530,6 +620,13 @@ class WebWorkflowClient implements vscode.Disposable {
     this.sendConsoleText("\x04");
   }
 
+  sendConsoleInput(text: string): void {
+    this.sendConsoleText(text);
+  }
+
+  setConsoleTerminalWriter(writer?: (text: string) => void): void {
+    this.consoleTerminalWriter = writer;
+  }
   showOutput(): void {
     this.consoleOutput.show(true);
   }
@@ -542,6 +639,7 @@ class WebWorkflowClient implements vscode.Disposable {
     this.consoleDecoder.end();
     this.consoleDecoder = new StringDecoder("utf8");
     this.consoleEscapeState = "normal";
+    this.consoleTerminalWriter = undefined;
   }
 
   dispose(): void {
@@ -551,6 +649,48 @@ class WebWorkflowClient implements vscode.Disposable {
 
   async forgetPassword(device: CircuitPythonDevice): Promise<void> {
     await this.secrets.delete(this.secretKey(device));
+  }
+
+  private requestGet(
+    device: CircuitPythonDevice,
+    path: string,
+    password: string,
+    headers?: RequestInit["headers"],
+  ): Promise<Response> {
+    // CircuitPython Web Workflow may use chunked HTTP/1.1 responses. In some
+    // VS Code Extension Hosts, fetch can wait indefinitely for these GETs.
+    return new Promise((resolve, reject) => {
+      const request = httpRequest({
+        host: device.ip,
+        port: device.port,
+        path: this.apiPath(path),
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          ...(headers as Record<string, string> | undefined),
+          Authorization: `Basic ${Buffer.from(`:${password}`).toString("base64")}`,
+        },
+      }, (response) => {
+        const chunks: Buffer[] = [];
+
+        response.on("data", (chunk: Buffer) => {
+          chunks.push(chunk);
+        });
+        response.on("end", () => {
+          resolve(new Response(Buffer.concat(chunks), {
+            status: response.statusCode ?? 0,
+            statusText: response.statusMessage,
+          }));
+        });
+        response.on("error", reject);
+      });
+
+      request.setTimeout(10_000, () => {
+        request.destroy(new Error("HTTP request timed out."));
+      });
+      request.on("error", reject);
+      request.end();
+    });
   }
 
   private async request(device: CircuitPythonDevice, path: string, init: RequestInit): Promise<Response> {
@@ -563,14 +703,16 @@ class WebWorkflowClient implements vscode.Disposable {
     let response: Response | undefined;
     for (let attempt = 0; response === undefined; attempt += 1) {
       try {
-        response = await fetch(url, {
-          ...init,
-          headers: {
-            ...init.headers,
-            Authorization: `Basic ${Buffer.from(`:${password}`).toString("base64")}`,
-          },
-          signal: AbortSignal.timeout(10_000),
-        });
+        response = method === "GET"
+          ? await this.requestGet(device, path, password, init.headers)
+          : await fetch(url, {
+              ...init,
+              headers: {
+                ...init.headers,
+                Authorization: `Basic ${Buffer.from(`:${password}`).toString("base64")}`,
+              },
+              signal: AbortSignal.timeout(10_000),
+            });
       } catch (error) {
         const cause = error instanceof Error
           ? (error as Error & { cause?: unknown }).cause
@@ -644,7 +786,9 @@ class WebWorkflowClient implements vscode.Disposable {
       } else if (opcode === 0x9) {
         this.consoleSocket?.write(this.webSocketFrame(payload, 0xA));
       } else if (opcode === 0x0 || opcode === 0x1 || opcode === 0x2) {
-        this.consoleOutput.append(this.stripConsoleSequences(this.consoleDecoder.write(payload)));
+        const text = this.consoleDecoder.write(payload);
+        this.consoleOutput.append(this.stripConsoleSequences(text));
+        this.consoleTerminalWriter?.(text);
       }
     }
   }
@@ -1262,6 +1406,52 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
+  const openRepl = async (): Promise<void> => {
+    const device = tree.device;
+    if (!device) {
+      void vscode.window.showInformationMessage("Select a CircuitPython device first.");
+      return;
+    }
+    const writeEmitter = new vscode.EventEmitter<string>();
+    const pty: vscode.Pseudoterminal = {
+      onDidWrite: writeEmitter.event,
+      open: (): void => {
+      writeEmitter.fire("Connecting to CircuitPython REPL (experimental)...\r\n");
+
+      // Connect first: connectOutput() may call disconnectOutput(), which clears the writer.
+      void client.connectOutput(device).then(() => {
+        // Register the writer only after the connection is ready.
+        client.setConsoleTerminalWriter((text) => {
+          writeEmitter.fire(text);
+        });
+        writeEmitter.fire(`Connected to ${device.name}.\r\n`);
+        writeEmitter.fire("Press Ctrl+C to interrupt the running program and enter the REPL.\r\n");
+      }).catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        writeEmitter.fire(`\r\n[REPL connection failed: ${message}]\r\n`);
+      });
+    },
+
+      handleInput: (data: string): void => {
+        try {
+          client.sendConsoleInput(data);
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : String(error);
+          writeEmitter.fire(`\r\n[REPL input failed: ${message}]\r\n`);
+        }
+      },
+      close: (): void => {
+        client.setConsoleTerminalWriter(undefined);
+        writeEmitter.dispose();
+      }
+    };
+
+    const terminal = vscode.window.createTerminal({
+      name: "CircuitPython REPL",
+      pty,
+    });
+    terminal.show();
+  };
   const createLocalProject = async (): Promise<void> => {
     const device = tree.device;
     if (!device) {
@@ -1409,6 +1599,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const remoteDirectories = new Set<string>(["/"]);
       const localFiles = new Set<string>();
       const candidates: ProjectSyncCandidate[] = [];
+      const syncIgnoreRules = await readSyncIgnoreRules(folder.uri);
       await vscode.window.withProgress({
         location: vscode.ProgressLocation.Notification,
         title: `Comparing ${folder.name} with ${device.name}`,
@@ -1425,6 +1616,10 @@ export function activate(context: vscode.ExtensionContext): void {
             const path = `${remotePath}${entry.name}${entry.directory ? "/" : ""}`;
             if (isLocalProjectMetadata(path, entry.name, entry.directory)) {
               output.appendLine(`Skipped remote project metadata: ${path}`);
+              continue;
+            }
+            if (isSyncPathIgnored(path, entry.directory, syncIgnoreRules)) {
+              output.appendLine(`Skipped remote path from .circuitpythonignore: ${path}`);
               continue;
             }
             progress.report({ message: path });
@@ -1451,6 +1646,10 @@ export function activate(context: vscode.ExtensionContext): void {
             const path = `${remotePath}${name}${directory ? "/" : ""}`;
             if (isLocalProjectMetadata(path, name, directory)) {
               output.appendLine(`Skipped local project metadata: ${path}`);
+              continue;
+            }
+            if (isSyncPathIgnored(path, directory, syncIgnoreRules)) {
+              output.appendLine(`Skipped local path from .circuitpythonignore: ${path}`);
               continue;
             }
             progress.report({ message: path });
@@ -1496,6 +1695,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
         for (const [path, entry] of remoteFiles) {
           if (localFiles.has(path)) continue;
+          if (isSyncPathIgnored(path, false, syncIgnoreRules)) continue;
           candidates.push({
             path,
             status: "deleted",
@@ -2117,6 +2317,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("circuitpythonRemote.refresh", () => tree.refresh()),
     vscode.commands.registerCommand("circuitpythonRemote.showOutput", showOutput),
     vscode.commands.registerCommand("circuitpythonRemote.reloadAndRun", reloadAndRun),
+    vscode.commands.registerCommand("circuitpythonRemote.openRepl", openRepl),
     vscode.commands.registerCommand("circuitpythonRemote.createLocalProject", createLocalProject),
     vscode.commands.registerCommand("circuitpythonRemote.syncLocalProject", syncLocalProject),
     vscode.commands.registerCommand("circuitpythonRemote.linkWorkspaceToDevice", linkWorkspaceToDevice),

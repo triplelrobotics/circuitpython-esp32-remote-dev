@@ -2,9 +2,17 @@
 
 ## 0.0.5 - Unreleased
 
+- Add an experimental interactive wireless REPL terminal with keyboard input,
+  device output, and Control+C/Control+D support.
+- Support project-level `.circuitpythonignore` rules for excluding files and
+  directories from local-to-device sync comparisons.
 - Link an open workspace root or any folder inside it to a CircuitPython
   device, and sync only the selected folder.
 - Unlink a local folder from its device without changing local or remote files.
+- Replace the VS Code Extension Host `fetch` implementation with a lower-level
+  HTTP client for Web Workflow GET/read requests when CircuitPython responses
+  stall; write requests still use `fetch`, and compatibility impact should be
+  monitored.
 
 ## 0.0.4 - 2026-09-17
 
