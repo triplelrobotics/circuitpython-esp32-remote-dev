@@ -1,11 +1,12 @@
 # Changelog
 
-## 0.0.5 - Unreleased
+## 0.0.5 - 2026-12-30
 
 - Add an experimental interactive wireless REPL terminal with keyboard input,
   device output, and Control+C/Control+D support.
 - Support project-level `.circuitpythonignore` rules for excluding files and
-  directories from local-to-device sync comparisons.
+  directories from local-to-device sync comparisons. Directory rules require
+  a trailing `/` (for example, `.venv/`). Rules without it match files only.
 - Link an open workspace root or any folder inside it to a CircuitPython
   device, and sync only the selected folder.
 - Unlink a local folder from its device without changing local or remote files.

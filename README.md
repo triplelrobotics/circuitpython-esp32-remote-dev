@@ -5,9 +5,9 @@ through Web Workflow.
 
 ## Beta release
 
-CircuitPython Remote 0.0.4 is available for early testing on macOS.
+CircuitPython Remote 0.0.5 is available for early testing on macOS.
 
-[Download the latest beta](https://github.com/triplelrobotics/circuitpython-esp32-remote-dev/releases/tag/v0.0.4)
+[Download the latest beta](https://github.com/triplelrobotics/circuitpython-esp32-remote-dev/releases/tag/v0.0.5)
 
 Back up important files on the board before testing remote write, sync, and
 delete operations.
@@ -203,6 +203,10 @@ build/
 *.pyc
 **/*.tmp
 ```
+
+**Directory rules must end with `/`.** Use `.venv/` to ignore the folder and
+everything inside it. Without the slash, `.venv` matches only a file named
+`.venv`.
 
 Blank lines and lines beginning with `#` are ignored. `*` matches characters
 within one path level and `**` can match multiple path levels. Ignored paths do
